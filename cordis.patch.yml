@@ -3,10 +3,13 @@
 # 两行：
 #   1. yimu-bill        宿主半侧：登录控制器 + /api/yimu-bill/* 路由（网页版用）
 #                       + dsh-go 原生面板（设置 → 插件 → 一木记账，apply 里 ctx.inject(['dshGo'])）。
-#   2. preset-yimu-bill 记账模式：逐行复制 DSH 0.2.3-alpha.2 的 standard 预设（presets/standard.patch.yml），
+#   2. preset-yimu-bill 记账模式：逐行复制 DSH 0.2.3-alpha.4 的 standard 预设（presets/standard.patch.yml），
 #                       仅在 plugins 末尾追加 yimu-bill-tools；standard 自身的提示词与配置一律不改。
 #
-# DSH 升级后若标准模式有变化，按上面来源文件对照补差即可。
+# 记账模式的 plugins 列表由 scripts/preset-sync.mjs 从当前 DSH 生成，不要手改：
+#   node scripts/preset-sync.mjs --check   # 与当前 DSH 的标准模式对比，漂移时退出 1
+#   node scripts/preset-sync.mjs --write   # 按当前 DSH 重新生成
+# image-compat CI 在 dsh-docker 发版后会先 --check，失败时自动 --write 并开 PR。
 
 - insert:
     - id: yimu-bill
@@ -143,8 +146,8 @@
             name: '@deepseek-ai/dsh-tool-cordis'
           - id: present
             name: '@deepseek-ai/dsh-tool-present'
-          - id: tool-office
-            name: '@deepseek-ai/dsh-tool-office'
+          - id: tool-document
+            name: '@deepseek-ai/dsh-tool-document'
           - id: tool-plugin-manager
             name: '@deepseek-ai/dsh-plugin-manager/tools'
             disabled: !!js "!ctx.get('profileContext')"
