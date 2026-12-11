@@ -109,8 +109,8 @@ roster 里的 `broken` 字段，所以这项检查和界面看到的一致。
 
 **自动修复**：第 5 条失败时，CI 用镜像自带的 `standard.patch.yml` 重新生成预设列表
 （`scripts/preset-sync.mjs --write`），重启容器复验。复验通过就把新的 `cordis.patch.yml`
-直接提交到 `main`（这次改动已经在镜像里跑过完整测试）；`main` 受保护时改推
-`ci/preset-sync-*` 分支并开 PR。修不好时 job 直接失败并打印 `broken` 原因。
+推成 `ci/preset-sync-*` 分支并开 PR，不自动改 `main`。修不好时 job 直接失败并打印
+`broken` 原因。
 
 去重：同一个镜像构建（镜像 tag + Release 的 `dsh-build-inputs`/`updated_at` 哈希）成功测过后，
 后续 schedule 命中 actions/cache 标记直接跳过；失败不写标记，第二天自动重试。dsh-docker 用

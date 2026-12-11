@@ -381,7 +381,7 @@ if [[ "${PRESET_OK}" != 1 && "${SYNC_PRESET}" == 1 ]]; then
       PRESET_SYNCED=1
       pass 'the regenerated preset composes after a restart (auto-fix verified)'
       export_synced_preset
-      summary '- 结果：自动修复后通过，workflow 会把新的 cordis.patch.yml 提交到 main（受保护时开 PR）'
+      summary '- 结果：自动修复后通过，workflow 会把新的 cordis.patch.yml 开成 ci/preset-sync-* PR'
     else
       summary '- 结果：自动修复没有成功，需要人工跟进'
     fi

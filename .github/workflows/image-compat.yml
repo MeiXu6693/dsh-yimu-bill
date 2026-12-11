@@ -13,7 +13,7 @@ name: image-compat
 #
 # 自动修复：预设挂了会用镜像自带的 standard 预设重新生成
 # （scripts/preset-sync.mjs --write），重启后复验；通过则把新的 cordis.patch.yml
-# 直接提交到 main（main 受保护时改开 PR）。修不好就让 job 失败（检出问题）。
+# 开成 ci/preset-sync-* PR（不自动改 main）。修不好就让 job 失败（检出问题）。
 #
 # 只覆盖宿主半侧；dsh-go 原生面板需要 App 环境，由仓库单测里的假 dshGo 覆盖。
 
@@ -178,7 +178,7 @@ jobs:
           SYNC_OUT: ${{ github.workspace }}/cordis.patch.yml
         run: bash scripts/test-image-compat.sh
 
-      - name: Publish the regenerated preset
+      - name: Open a PR with the regenerated preset
         if: always() && steps.compat.outputs.preset_synced == '1'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -191,21 +191,12 @@ jobs:
           fi
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git add cordis.patch.yml
-          git commit -m "fix: 记账模式预设跟随 DSH ${VERSION} 重新生成"
-          echo "记账模式预设已按 DSH ${VERSION} 重新生成并在镜像里复验通过" >> "${GITHUB_STEP_SUMMARY}"
-
-          # 首选直接提交：这次改动已经在镜像里跑过完整兼容测试，推上去就是修复完成。
-          if git push origin HEAD:main; then
-            echo "已直接提交到 main"
-            exit 0
-          fi
-
-          # main 受保护时退回 PR；两边都走不通就明确失败，别静默丢修复。
-          echo "main 受保护，改为开 PR"
           branch="ci/preset-sync-${VERSION}-$(date -u +%Y%m%dT%H%M%S)"
           git switch -c "${branch}"
+          git add cordis.patch.yml
+          git commit -m "fix: 记账模式预设跟随 DSH ${VERSION} 重新生成"
           git push origin "${branch}"
+          echo "记账模式预设已按 DSH ${VERSION} 重新生成并在镜像里复验通过，分支 ${branch}" >> "${GITHUB_STEP_SUMMARY}"
           if gh pr create --base main --head "${branch}" \
             --title "fix: 记账模式预设跟随 DSH ${VERSION} 重新生成" \
             --body "$(cat <<'EOF'

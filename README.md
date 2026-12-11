@@ -22,7 +22,7 @@ MCP 本体在独立仓库 [`MeiXu6693/yimu-bill-cloud-mcp`](https://github.com/M
 
 - **扫码登录**：dsh-go App（[项目](https://github.com/ccch1mneyyy/dsh-go)）走 **设置 → 插件 → 一木记账** 的原生面板；DSH Web / 桌面端走 **设置 → 一木记账** 的网页登录页。两边共用同一个登录控制器和 DSH 凭据（ref `YIMU_TOKEN`），不写任何配置文件。
 - **测试连接**：用当前凭据拉起 MCP 并真实调用 `overview`，当场确认 token 与链路可用。
-- **记账模式**：内置 agent preset「记账模式」= **标准模式的完整复制 + 末尾一行记账工具**。只有新建任务时选择该模式，才会加载一木记账工具；标准、极简、创造等模式完全不受影响。预设列表由 `scripts/preset-sync.mjs` 跟随 DSH 的标准模式生成，CI 在 dsh-docker 发版后会校验，漂移时自动重新生成并提交。
+- **记账模式**：内置 agent preset「记账模式」= **标准模式的完整复制 + 末尾一行记账工具**。只有新建任务时选择该模式，才会加载一木记账工具；标准、极简、创造等模式完全不受影响。预设列表由 `scripts/preset-sync.mjs` 跟随 DSH 的标准模式生成，CI 在 dsh-docker 发版后会校验，漂移时自动重新生成并开 PR。
 - **私有 MCP 兼容层**：不经过 DSH 的 `mcpManager` / `@deepseek-ai/dsh-mcp-client`。插件自己作为 MCP 宿主，以 stdio 拉起 `yimu-bill-cloud-mcp`，把 `listTools()` 映射成当前 preset 作用域内的原生 DSH 工具；MCP 进程退出即撤工具。
 - **凭据热更新**：登录/退出触发 `credentials/reference-updated`，记账工具随之连接或撤下，无需重启 DSH。
 
