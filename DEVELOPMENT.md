@@ -77,10 +77,10 @@ npm test        # 二维码 PNG + 接口契约 + 控制器 + schema 清洗 + 工
 - 打 tag 并推送：`git tag -a vX.Y.Z -m "..." && git push origin vX.Y.Z`。
 - tag 触发 [`.github/workflows/release.yml`](.github/workflows/release.yml)：测试 → 版本校验 →
   npm 发布 → 创建 GitHub Release（优先 `release-notes/<tag>.md`）；重复 release 与已存在的 npm 版本都幂等跳过。
-- npm 发布默认走 **npm Trusted Publishing（GitHub OIDC）**：在 npm 包设置的 Trusted Publisher 里填
+- npm 发布走 **npm Trusted Publishing（GitHub OIDC）**：npm 包设置的 Trusted Publisher 里登记
   `MeiXu6693` / `dsh-yimu-bill` / workflow `release.yml`，workflow 已声明 `id-token: write`，
-  发布时自动生成 provenance，不需要任何 secret。若想临时改用 token，在仓库 Secrets 配置 `NPM_TOKEN`
-  即会走 token 分支（覆盖 OIDC）；发布状态以 `npm view dsh-yimu-bill version` 为准。
+  发布时自动生成 provenance；整条流程不依赖任何 secret，也不保留 token 兜底。
+  发布状态以 `npm view dsh-yimu-bill version` 为准。
 - 补发/重跑某个已存在的 tag：在 Actions 里手动运行 release workflow，`tag` 填 `vX.Y.Z`，
   等价于 `gh workflow run release.yml --ref main -f tag=vX.Y.Z`。
 - CI 的 `npm pack --dry-run` 会校验 `files` 白名单，防止漏发 `lib/` 或客户端文件。
