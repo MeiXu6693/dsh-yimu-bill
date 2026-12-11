@@ -76,9 +76,13 @@ npm test        # 二维码 PNG + 接口契约 + 控制器 + schema 清洗 + 工
 - 版本号同步：`package.json` 与 `package-lock.json`；服务端版本已改为运行时读取 `package.json`。
 - 打 tag 并推送：`git tag -a vX.Y.Z -m "..." && git push origin vX.Y.Z`。
 - tag 触发 [`.github/workflows/release.yml`](.github/workflows/release.yml)：测试 → 版本校验 →
-  创建 GitHub Release（优先 `release-notes/<tag>.md`）；已在 Actions 中幂等处理重复 release。
-- 可选 npm：仓库 Secrets 配置 `NPM_TOKEN`（stage-only 即可）后，workflow 先安装 npm 11，再执行 `npm stage publish`；未配置则跳过。
-  staged 版本需维护者在 npm 上用 2FA 批准后才公开；发布状态以 `npm view dsh-yimu-bill version` 为准。
+  npm 发布 → 创建 GitHub Release（优先 `release-notes/<tag>.md`）；重复 release 与已存在的 npm 版本都幂等跳过。
+- npm 发布默认走 **npm Trusted Publishing（GitHub OIDC）**：在 npm 包设置的 Trusted Publisher 里填
+  `MeiXu6693` / `dsh-yimu-bill` / workflow `release.yml`，workflow 已声明 `id-token: write`，
+  发布时自动生成 provenance，不需要任何 secret。若想临时改用 token，在仓库 Secrets 配置 `NPM_TOKEN`
+  即会走 token 分支（覆盖 OIDC）；发布状态以 `npm view dsh-yimu-bill version` 为准。
+- 补发/重跑某个已存在的 tag：在 Actions 里手动运行 release workflow，`tag` 填 `vX.Y.Z`，
+  等价于 `gh workflow run release.yml --ref main -f tag=vX.Y.Z`。
 - CI 的 `npm pack --dry-run` 会校验 `files` 白名单，防止漏发 `lib/` 或客户端文件。
 
 ## 持续集成
@@ -86,7 +90,7 @@ npm test        # 二维码 PNG + 接口契约 + 控制器 + schema 清洗 + 工
 | Workflow | 触发 | 内容 |
 |---|---|---|
 | [`test.yml`](.github/workflows/test.yml) | push / PR | Node 22/24 单测 + 打包白名单 |
-| [`release.yml`](.github/workflows/release.yml) | tag `v*.*.*` | 测试 → 版本校验 → GitHub Release → 可选 staged npm 发布 |
+| [`release.yml`](.github/workflows/release.yml) | tag `v*.*.*` / 手动（补发） | 测试 → 版本校验 → npm 发布 → GitHub Release |
 | [`image-compat.yml`](.github/workflows/image-compat.yml) | 每天一次 / 手动 / workflow 或兼容脚本变更 | 跟随 dsh-docker 发版，在发布镜像里做兼容测试；记账模式挂了自动重新生成并开 PR |
 
 ### 跟随 dsh-docker 发版（镜像兼容）
