@@ -1,6 +1,6 @@
 {
   "name": "dsh-yimu-bill",
-  "version": "0.2.7",
+  "version": "0.2.8",
   "type": "module",
   "description": "一木记账：扫码登录 +「记账模式」。入口：dsh-go App 设置 → 插件 → 一木记账；网页版 设置 → 一木记账。",
   "author": "MeiXu6693",
@@ -59,7 +59,7 @@
   },
   "dependencies": {
     "qrcode": "^1.5.4",
-    "yimu-bill-cloud-mcp": "^0.2.1"
+    "yimu-bill-cloud-mcp": "^0.2.2"
   },
   "license": "MIT",
   "engines": {
