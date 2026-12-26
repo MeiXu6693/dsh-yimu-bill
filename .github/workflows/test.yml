@@ -23,13 +23,14 @@ jobs:
         node: [22, 24]
     steps:
       - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
           node-version: ${{ matrix.node }}
-          cache: npm
-      - run: npm ci
-      - run: npm test
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm test
       - name: Verify package contents
         run: |
-          npm pack --dry-run --json > /tmp/pack.json
-          node -e "const p=require('/tmp/pack.json')[0];const f=new Set(p.files.map(x=>x.path));for(const k of ['plugin.mjs','lib/constants.mjs','lib/qr.mjs','lib/yimu-api.mjs','lib/login-controller.mjs','tools.mjs','mcp-host.mjs','client.js','cordis.patch.yml']){if(!f.has(k))throw new Error('missing '+k)}"
+          pnpm pack --dry-run --json > /tmp/pack.json
+          node -e "const p=require('/tmp/pack.json');const f=new Set(p.files.map(x=>x.path));for(const k of ['plugin.mjs','lib/constants.mjs','lib/qr.mjs','lib/yimu-api.mjs','lib/login-controller.mjs','tools.mjs','mcp-host.mjs','client.js','cordis.patch.yml','locale/zh.json','locale/en.json']){if(!f.has(k))throw new Error('missing '+k)}"

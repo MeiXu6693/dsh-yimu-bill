@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import { readFileSync } from 'node:fs'
 import assert from 'node:assert/strict'
 import * as plugin from '../plugin.mjs'
-import * as tools from '../tools.mjs'
+import { mountYimuTools, TOOL_DEFAULTS } from '../tools.mjs'
 import * as qr from '../lib/qr.mjs'
 import { createLoginController, LoginError } from '../lib/login-controller.mjs'
 import { createNativePanel } from '../lib/native.mjs'
@@ -157,11 +157,27 @@ function harness(options = {}) {
   return { controller, credentials, time, loginApi }
 }
 
-test('模块元信息', () => {
+test('模块元信息与本地化标题', () => {
   assert.equal(plugin.name, 'yimu-bill')
   assert.deepEqual(plugin.inject, ['credentials', 'webServer'])
-  assert.equal(tools.name, 'yimu-bill-tools')
-  assert.deepEqual(tools.inject, ['tools', 'credentials'])
+  assert.equal(typeof mountYimuTools, 'function')
+  assert.equal(TOOL_DEFAULTS.toolsEnabled, true)
+  const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
+  assert.equal(pkg.exports['./tools'], undefined)
+  assert.equal(pkg.exports['./locale/*.json'], './locale/*.json')
+  assert.ok(pkg.files.includes('locale/*.json'))
+  for (const lang of ['zh', 'en']) {
+    const locale = JSON.parse(readFileSync(new URL(`../locale/${lang}.json`, import.meta.url), 'utf8'))
+    assert.equal(locale.meta.title, '一木记账')
+    assert.doesNotMatch(locale.meta.description, /记账模式/)
+  }
+})
+
+test('bundle 只有一木记账主插件，不再声明模式或独立工具行', () => {
+  const patch = readFileSync(new URL('../cordis.patch.yml', import.meta.url), 'utf8')
+  assert.match(patch, /- id: yimu-bill\n/)
+  assert.equal((patch.match(/^\s*- id:/gm) ?? []).length, 1)
+  assert.doesNotMatch(patch, /preset-yimu-bill|dsh-yimu-bill\/tools/)
 })
 
 test('官方扫码接口：会话创建与状态信封', async () => {
@@ -199,10 +215,8 @@ test('官方扫码接口：JWT aud 解析', () => {
   assert.equal(jwtAudience(undefined), '')
 })
 
-test('包自引用导出与默认 MCP 入口', async () => {
-  const exported = await import('dsh-yimu-bill/tools')
-  assert.equal(exported.name, 'yimu-bill-tools')
-  assert.equal(typeof exported.apply, 'function')
+test('包不再导出独立工具插件，默认 MCP 入口仍然存在', async () => {
+  await assert.rejects(() => import('dsh-yimu-bill/tools'))
   assert.match(DEFAULT_SERVER_PATH, /yimu-bill-cloud-mcp\/src\/index\.js$/)
 })
 
@@ -361,69 +375,176 @@ test('MCP 工具结果：isError 抛错，空文本回退结构化内容', () =>
   assert.equal(prefixedToolName('yimu_', 'query_bills'), 'yimu_query_bills')
 })
 
-test('工具半：未登录时只注册 yimu_status', async () => {
-  const defs = new Map()
-  const ctx = {
-    tools: { register: (definition) => (defs.set(definition.name, definition), () => defs.delete(definition.name)) },
-    credentials: {
-      async resolve() {
-        return undefined
-      },
-      async describe() {
-        return { configured: false }
-      },
-    },
-    effect(fn) {
-      fn()
-      return () => {}
-    },
-    on() {
-      return () => {}
-    },
-    logger: { info() {}, warn() {} },
-  }
-  await tools.apply(ctx, { readyWaitMs: 20 })
-  assert.deepEqual([...defs.keys()], ['yimu_status'])
-  const value = await defs.get('yimu_status').execute({})
-  assert.equal(value.configured, false)
-  assert.match(defs.get('yimu_status').output.render({}, value)[0].text, /扫码登录/)
-})
+/** 让后台凭据读取与 MCP 启动 Promise 跑完。 */
+async function settle(ms = 20) {
+  await new Promise((resolve) => setTimeout(resolve, ms))
+}
 
-test('工具半：MCP 启动失败不抛错，状态工具给出原因', async () => {
+/** 工具生命周期测试用的宿主上下文。 */
+function toolHarness({ token = '', startHost, register } = {}) {
   const defs = new Map()
   const cleanups = []
-  const ctx = {
-    tools: { register: (definition) => (defs.set(definition.name, definition), () => defs.delete(definition.name)) },
-    credentials: {
-      async resolve() {
-        return { value: 'fake-token' }
-      },
-      async describe() {
-        return { configured: true }
-      },
+  const listeners = new Map()
+  const credentials = {
+    token,
+    configured: token !== '',
+    async resolve() {
+      return this.token === '' ? undefined : { value: this.token }
     },
+    async describe() {
+      return { configured: this.configured }
+    },
+  }
+  const ctx = {
+    tools: {
+      register:
+        (definition) =>
+          register
+            ? register(definition, defs)
+            : (defs.set(definition.name, definition), () => defs.delete(definition.name)),
+    },
+    credentials,
     effect(fn) {
       const dispose = fn()
       if (typeof dispose === 'function') cleanups.push(dispose)
       return dispose
     },
-    on() {
-      return () => {}
+    on(event, listener) {
+      listeners.set(event, listener)
+      return () => listeners.delete(event)
     },
     logger: { info() {}, warn() {} },
   }
-  await tools.apply(ctx, {
-    serverPath: '/nonexistent/yimu/src/index.js',
-    serverCwd: '/nonexistent/yimu',
-    startupTimeoutMs: 50,
-    readyWaitMs: 500,
+  const off = mountYimuTools(ctx, { toolPrefix: 'yimu_' }, startHost === undefined ? {} : { startHost })
+  return { defs, credentials, listeners, off, cleanups }
+}
+
+/** 假的已连接 MCP host。 */
+function fakeMcpHost(names = ['overview', 'query_bills']) {
+  return {
+    tools: names.map((name) => ({ name, description: name, inputSchema: { type: 'object', properties: {} } })),
+    calls: [],
+    closed: 0,
+    async callText(name, args) {
+      this.calls.push([name, args])
+      return `result:${name}`
+    },
+    async close() {
+      this.closed += 1
+    },
+  }
+}
+
+test('工具半：未登录时只注册 yimu_status', async () => {
+  const h = toolHarness()
+  await settle()
+  assert.deepEqual([...h.defs.keys()], ['yimu_status'])
+  const value = await h.defs.get('yimu_status').execute({})
+  assert.equal(value.configured, false)
+  assert.match(h.defs.get('yimu_status').output.render({}, value)[0].text, /扫码登录/)
+  h.off()
+  assert.equal(h.defs.size, 0)
+})
+
+test('工具半：MCP 启动失败不抛错，状态工具给出原因', async () => {
+  const h = toolHarness({
+    token: 'fake-token',
+    startHost: async () => {
+      throw new Error('boom')
+    },
   })
-  assert.deepEqual([...defs.keys()], ['yimu_status'])
-  const value = await defs.get('yimu_status').execute({})
+  await settle()
+  assert.deepEqual([...h.defs.keys()], ['yimu_status'])
+  const value = await h.defs.get('yimu_status').execute({})
   assert.equal(value.configured, true)
   assert.equal(value.connected, false)
-  assert.notEqual(value.error, '')
-  for (const dispose of cleanups) dispose()
+  assert.match(value.error, /boom/)
+  h.off()
+})
+
+test('工具半：登录注册全部宿主工具，退出撤下，再登录恢复', async () => {
+  const names = ['overview', 'query_bills', 'stats', 'accounts', 'bill_add', 'bills_add', 'bill_update', 'bill_delete', 'transfer_add', 'report', 'admin']
+  const hosts = []
+  const h = toolHarness({
+    token: 'fake-token',
+    startHost: async () => {
+      const host = fakeMcpHost(names)
+      hosts.push(host)
+      return host
+    },
+  })
+  await settle()
+  const expected = ['yimu_status', ...names.map((name) => `yimu_${name}`)]
+  assert.deepEqual([...h.defs.keys()], expected)
+  const value = await h.defs.get('yimu_status').execute({})
+  assert.equal(value.connected, true)
+  assert.deepEqual(value.tools, names)
+  assert.deepEqual(await h.defs.get('yimu_query_bills').execute({ month: '2026-12' }), { text: 'result:query_bills' })
+  assert.deepEqual(hosts[0].calls, [['query_bills', { month: '2026-12' }]])
+
+  h.credentials.token = ''
+  h.credentials.configured = false
+  h.listeners.get('credentials/reference-updated')('YIMU_TOKEN')
+  await settle()
+  assert.deepEqual([...h.defs.keys()], ['yimu_status'])
+  assert.equal(hosts[0].closed, 1)
+  assert.equal((await h.defs.get('yimu_status').execute({})).connected, false)
+
+  h.credentials.token = 'fake-token'
+  h.credentials.configured = true
+  h.listeners.get('credentials/reference-updated')('YIMU_TOKEN')
+  await settle()
+  assert.deepEqual([...h.defs.keys()], expected)
+  assert.equal(hosts.length, 2)
+  h.off()
+  assert.deepEqual([...h.defs.keys()], [])
+  assert.equal(hosts[1].closed, 1)
+  h.off()
+  assert.equal(hosts[1].closed, 1)
+})
+
+test('工具半：过期的 MCP 启动结果在退出后自行丢弃', async () => {
+  let release
+  const stale = fakeMcpHost(['overview'])
+  const pending = new Promise((resolve) => {
+    release = resolve
+  })
+  const h = toolHarness({
+    token: 'fake-token',
+    startHost: async () => pending,
+  })
+  await settle()
+  assert.deepEqual([...h.defs.keys()], ['yimu_status'])
+  h.credentials.token = ''
+  h.credentials.configured = false
+  h.listeners.get('credentials/reference-updated')('YIMU_TOKEN')
+  await settle()
+  release(stale)
+  await settle()
+  assert.deepEqual([...h.defs.keys()], ['yimu_status'])
+  assert.equal(stale.closed, 1)
+  h.off()
+  assert.deepEqual([...h.defs.keys()], [])
+})
+
+test('工具半：任一工具注册失败时关闭 MCP，不留下半套工具', async () => {
+  const host = fakeMcpHost(['overview', 'bill_add'])
+  const h = toolHarness({
+    token: 'fake-token',
+    startHost: async () => host,
+    register(definition, target) {
+      if (definition.name === 'yimu_bill_add') throw new Error('工具重名：yimu_bill_add')
+      target.set(definition.name, definition)
+      return () => target.delete(definition.name)
+    },
+  })
+  await settle()
+  assert.deepEqual([...h.defs.keys()], ['yimu_status'])
+  assert.equal(host.closed, 1)
+  const value = await h.defs.get('yimu_status').execute({})
+  assert.equal(value.connected, false)
+  assert.match(value.error, /工具重名/)
+  h.off()
 })
 
 test('网页半侧 handler：路由、方法、JSON 体与错误映射', async () => {
@@ -530,11 +651,29 @@ test('控制半 apply：注册网页路由；无 dshGo 时不注册原生面板�
     logger: { warn() {} },
   }
   assert.doesNotThrow(() => plugin.apply(ctx, {}))
-  assert.deepEqual(injected, [['dshGo']])
+  assert.deepEqual(injected, [['dshGo'], ['tools']])
   assert.equal(routes.length, 1)
   assert.equal(routes[0].kind, 'prefix')
   assert.equal(routes[0].path, '/api/yimu-bill')
   assert.equal(typeof routes[0].handler, 'function')
+})
+
+test('控制半 apply：toolsEnabled=false 时不请求工具服务，保留登录入口', () => {
+  const injected = []
+  const ctx = {
+    credentials: fakeCredentials(),
+    webServer: { register: () => () => {} },
+    inject(deps) {
+      injected.push(deps)
+      return () => {}
+    },
+    effect(fn) {
+      return fn()
+    },
+    logger: { warn() {} },
+  }
+  assert.doesNotThrow(() => plugin.apply(ctx, { toolsEnabled: false }))
+  assert.deepEqual(injected, [['dshGo']])
 })
 
 test('原生面板：二维码 PNG 体积与格式', async () => {
@@ -687,7 +826,7 @@ test('原生面板：控制半在有 dshGo 时注册 yimu-login（从主入口�
     },
     logger: { warn() {} },
   }
-  plugin.apply(ctx, {})
+  plugin.apply(ctx, { toolsEnabled: false })
   assert.ok(panels.has('yimu-login'))
   assert.equal(typeof panels.get('yimu-login').view, 'function')
   assert.equal(typeof panels.get('yimu-login').data, 'function')

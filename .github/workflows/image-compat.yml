@@ -8,12 +8,9 @@ name: image-compat
 #   - workflow_dispatch：手动指定镜像 tag，或对已测过的镜像强制重跑；
 #   - push：改动本 workflow 或兼容脚本时立即跑一次。
 #
-# 测什么：插件能装进镜像、网页路由能应答、真实扫码接口可用，并且「记账模式」
-# 预设能在镜像里真正组装（DSH 升级改名插件行时只有这一项会红）。
-#
-# 自动修复：预设挂了会用镜像自带的 standard 预设重新生成
-# （scripts/preset-sync.mjs --write），重启后复验；通过则把新的 cordis.patch.yml
-# 开成 ci/preset-sync-* PR（不自动改 main）。修不好就让 job 失败（检出问题）。
+# 测什么：插件能装进镜像、网页路由能应答、真实扫码接口可用，并且安装后的
+# 包仍暴露“一木记账”标题与唯一的宿主插件行。记账工具不再依赖自定义预设，
+# 因此这里不再生成或修改仓库里的 cordis.patch.yml。
 #
 # 只覆盖宿主半侧；dsh-go 原生面板需要 App 环境，由仓库单测里的假 dshGo 覆盖。
 
@@ -36,11 +33,6 @@ on:
     paths:
       - '.github/workflows/image-compat.yml'
       - 'scripts/test-image-compat.sh'
-      - 'scripts/preset-sync.mjs'
-
-permissions:
-  contents: write
-  pull-requests: write
 
 concurrency:
   group: image-compat
@@ -144,20 +136,22 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - uses: pnpm/action-setup@v4
+
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-          cache: npm
+          cache: pnpm
 
-      - run: npm ci
+      - run: pnpm install --frozen-lockfile
 
-      - run: npm test
+      - run: pnpm test
 
       - name: Pack the plugin under test
         id: pack
         run: |
           set -euo pipefail
-          npm pack --pack-destination "${RUNNER_TEMP}" >/dev/null
+          pnpm pack --pack-destination "${RUNNER_TEMP}" >/dev/null
           tarball="$(ls "${RUNNER_TEMP}"/dsh-yimu-bill-*.tgz | head -1)"
           echo "tarball=${tarball}" >> "${GITHUB_OUTPUT}"
           node --input-type=module -e '
@@ -174,49 +168,7 @@ jobs:
         env:
           PLUGIN_TARBALL: ${{ steps.pack.outputs.tarball }}
           EXPECTED_DSH_VERSION: ${{ needs.resolve.outputs.version }}
-          SYNC_PRESET: '1'
-          SYNC_OUT: ${{ github.workspace }}/cordis.patch.yml
         run: bash scripts/test-image-compat.sh
-
-      - name: Open a PR with the regenerated preset
-        if: always() && steps.compat.outputs.preset_synced == '1'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ needs.resolve.outputs.version }}
-        run: |
-          set -euo pipefail
-          if git diff --quiet -- cordis.patch.yml; then
-            echo '记账模式预设内容没有变化，跳过提交'
-            exit 0
-          fi
-          git config user.name 'github-actions[bot]'
-          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          branch="ci/preset-sync-${VERSION}-$(date -u +%Y%m%dT%H%M%S)"
-          git switch -c "${branch}"
-          git add cordis.patch.yml
-          git commit -m "fix: 记账模式预设跟随 DSH ${VERSION} 重新生成"
-          git push origin "${branch}"
-          echo "记账模式预设已按 DSH ${VERSION} 重新生成并在镜像里复验通过，分支 ${branch}" >> "${GITHUB_STEP_SUMMARY}"
-          if gh pr create --base main --head "${branch}" \
-            --title "fix: 记账模式预设跟随 DSH ${VERSION} 重新生成" \
-            --body "$(cat <<'EOF'
-          dsh-docker 发了新镜像 `ghcr.io/meixu6693/dsh:${{ needs.resolve.outputs.version }}`，「记账模式」在镜像里组装失败
-          （preset roster 带 `broken` 原因，Web 菜单里会直接消失）。
-
-          本 PR 由 image-compat 自动生成：`scripts/preset-sync.mjs` 以镜像自带的
-          `standard.patch.yml` 为真源重写预设的 plugins 列表，保留 `tool-fs.applyPatch`
-          覆盖与末尾的 `yimu-bill-tools` 行，并在镜像里重启复验通过。
-
-          运行记录：${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-
-          合并前请确认 diff 只动了 `cordis.patch.yml` 里预设的 plugins 列表。
-          EOF
-          )"; then
-            exit 0
-          fi
-          echo "无法自动开 PR（仓库可能关闭了「Allow GitHub Actions to create and approve pull requests」）；请手动打开："
-          echo "https://github.com/${GITHUB_REPOSITORY}/compare/main...${branch}?expand=1"
-          exit 1
 
       - name: Record this image as tested
         run: |

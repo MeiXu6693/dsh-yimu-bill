@@ -7,20 +7,17 @@
 ```
 dsh-go App                        DSH Web（浏览器 / 桌面端）
 设置 → 插件 → 一木记账              设置 → 一木记账（明显入口）
-原生面板 lib/native.mjs            设置 → 插件 → dsh-yimu-bill（详情页）
+原生面板 lib/native.mjs            设置 → 一木记账（插件详情页）
         │ ctx.inject(['dshGo'])     登录页 client.js（settings.section + bundle.config）
         │                                  │ 同源 fetch /api/yimu-bill/*
         └──────────────┬───────────────────┘
                        ▼
-宿主半侧 plugin.mjs（全局行，不注册工具）
+宿主半侧 plugin.mjs（唯一插件行）
   ├─ 登录控制器 lib/login-controller.mjs ──► 官方扫码接口 lib/yimu-api.mjs
   ├─ 测试连接 ──► mcp-host.mjs ──► yimu-bill-cloud-mcp（临时进程，调 overview）
   ├─ /api/yimu-bill/* 路由 lib/web-api.mjs（网页版用）
-  └─ 写 DSH 凭据 YIMU_TOKEN
-                    │ credentials/reference-updated
-                    ▼
-记账模式 preset
-  └─ tools.mjs（preset 作用域）
+  ├─ 写 DSH 凭据 YIMU_TOKEN
+  └─ ctx.inject(['tools']) → tools.mjs（宿主作用域）
        ├─ 读 YIMU_TOKEN
        ├─ startMcpHost() ──► yimu-bill-cloud-mcp（常驻子进程）
        └─ 注册 yimu_* + yimu_status
@@ -29,35 +26,62 @@ dsh-go App                        DSH Web（浏览器 / 桌面端）
 - **同一套能力，两种界面**：登录控制器和 DSH 凭据只有一份；[dsh-go](https://github.com/ccch1mneyyy/dsh-go) App 用原生面板
   （`placement: "plugin"`，设置 → 插件 → 一木记账），DSH Web 用 React 登录页。
 - 网页版登录页注册在两个位置：**设置 → 一木记账**（`settings.section`，明显的设置入口）
-  和 **设置 → 插件 → dsh-yimu-bill** 的配置区（`plugins.bundle.config`）。
+  和 **设置 → 一木记账** 的插件详情页（`plugins.bundle.config`）。
 - dsh-go App 的网页岛里会自动**隐藏** `settings.section`（检测到 App 注入的 `DshGoIsland`
   通道就跳过注册）：App 把网页设置分区当网页岛打开，无法直接显示二维码，索性不展示这个打不开的入口。
   App 的二维码入口就是 **设置 → 插件 → 一木记账** 的原生面板。
 - 原生面板注册必须发生在主入口 `plugin.mjs`：dsh-go 桥接只把「裸包名」的插件行归属到插件包，
   `dsh-yimu-bill/native` 这类子路径行无法归属，注册会被拒绝（详见 `release-notes/v0.2.3.md`）。
-- 工具注册使用 Cordis 的「调用方作用域」语义：在 preset revision 内注册的工具，只对被绑定到该模式的会话可见。
+- `tools.mjs` 是内部模块，不是独立插件行，也不导出 `dsh-yimu-bill/tools` 入口。主插件在支持
+  `tools` 服务的宿主中通过可选注入挂载它；缺少服务时登录和原生面板仍可工作。
+- 工具在宿主作用域注册，登录后继承给会话；原生/PTC 注册表决定直接调用还是程序调用。
+  插件不绕过 DSH 的模式 allow/deny 或 Agent 限制。工具生命周期随插件作用域，退出、卸载、
+  凭据变化或注册失败都会清理，MCP token 只作为子进程环境变量存在。
 - MCP server 由 npm 依赖 `yimu-bill-cloud-mcp` 提供；MCP SDK 从该依赖解析，插件不直接依赖 `@deepseek-ai` 包。
 
-## 自定义
+## 显示标题
 
-- 想把工具加到别的模式：在 `cordis.patch.yml` 里覆盖该 `preset-*` 行的 `config.plugins`，追加
-  `- id: yimu-bill-tools` / `name: dsh-yimu-bill/tools`。参考 [`preset.example.yml`](preset.example.yml)。
-  注意这会在用户补丁里写入该模式的完整配置覆写，DSH 升级标准模式时不会自动同步。
-- 想改登录逻辑：`lib/login-controller.mjs` 是会话/限频入口，`lib/yimu-api.mjs` 是官方接口唯一入口；
-  `plugin.mjs` 只负责装配、网页路由与原生面板注册。
+`locale/zh.json` 和 `locale/en.json` 的 `meta.title` 都是 **一木记账**。`package.json` 通过
+`./locale/*.json` 导出并列入 `files`，插件管理页和设置页无需激活插件即可读取标题。两个语言文件
+都使用这个产品名，避免英文界面回退到包名。dsh-go 的中文标题在 `package.json` 的 `dshGo.title` 中保持一致。
+
+## 配置与自定义
+
+`cordis.patch.yml` 只挂载 `yimu-bill` 主插件。登录与工具共用一个配置行：
+
+| 键 | 默认 | 说明 |
+|---|---|---|
+| `loginTtlMs` | `120000` | 二维码有效期 |
+| `probeTimeoutMs` | `20000` | 测试连接的 MCP 握手超时 |
+| `mcpServerPath` | 空 | MCP 入口；留空取 npm 依赖或相邻开发仓库 |
+| `mcpServerCwd` | 空 | MCP 工作目录；留空取 MCP 包根 |
+| `toolsEnabled` | `true` | 是否注册宿主工具；`false` 时只保留登录管理 |
+| `toolPrefix` | `yimu_` | 工具名前缀 |
+| `startupTimeoutMs` | `20000` | MCP 握手/列工具超时 |
+
+不要再增加 `preset-yimu-bill` 或复制 DSH 内置模式：模式组成随 DSH 发版变化，宿主插件工具不需要
+知道某个模式有哪些行。需要只保留登录页时关闭 `toolsEnabled` 即可。想改登录逻辑：
+`lib/login-controller.mjs` 是会话/限频入口，`lib/yimu-api.mjs` 是官方接口唯一入口；
+`plugin.mjs` 只负责装配、网页路由、原生面板与可选工具挂载。
 
 ## 开发
 
+仓库使用 **pnpm 11**，精确版本由 `package.json` 的 `packageManager` 声明，并提交 `pnpm-lock.yaml`。CI 以 `pnpm install --frozen-lockfile` 安装锁定依赖；不要混用 npm 或 yarn，否则不会更新 pnpm 锁文件，还可能产生第二套依赖树。
+
 ```bash
-npm install
-npm test        # 二维码 PNG + 接口契约 + 控制器 + schema 清洗 + 工具映射 + 网页 API + 面板注册
+pnpm install --frozen-lockfile
+pnpm test        # 二维码 PNG + 接口契约 + 控制器 + schema 清洗 + 工具映射 + 生命周期 + 网页 API + 面板注册
 ```
+
+pnpm 的全局内容寻址 store 可以在同一台机器上的多个 checkout 之间复用下载内容；每个工作区仍有自己的 `node_modules` 链接布局。本地调试和 CI 应优先使用仓库声明的 pnpm 版本。
 
 代码结构：
 
 | 文件 | 职责 |
 |---|---|
-| `plugin.mjs` | DSH 入口：`apply` + 登录控制器装配 + 网页路由 + dsh-go 原生面板注册 |
+| `plugin.mjs` | DSH 入口：装配登录控制器、网页路由、dsh-go 面板与可选工具 |
+| `tools.mjs` | 宿主级工具生命周期：状态工具、私有 MCP、凭据更新、退出和清理 |
+| `mcp-host.mjs` | MCP 适配：schema 清洗、原子工具映射、探测 |
 | `lib/yimu-api.mjs` | 官方扫码接口唯一入口；接口变化只改这里 |
 | `lib/login-controller.mjs` | 扫码会话、限频、凭据写入、测试连接 |
 | `lib/qr.mjs` | 二维码 PNG data URL |
@@ -65,25 +89,25 @@ npm test        # 二维码 PNG + 接口契约 + 控制器 + schema 清洗 + 工
 | `lib/native.mjs` | dsh-go 原生面板：二维码、状态、测试、退出 |
 | `lib/constants.mjs` | `TOKEN_REF` 等共享常量 |
 | `client.js` | 网页版登录页（`settings.section` + `plugins.bundle.config`） |
-| `tools.mjs` | 记账模式工具半（私有托管 MCP） |
-| `mcp-host.mjs` | MCP 适配：schema 清洗、工具映射、探测 |
+| `locale/*.json` | 插件列表与设置页显示标题、描述 |
 
 官方接口来自一木网页端，不是公开契约；若上游调整，只改 `lib/yimu-api.mjs`，并用
-`test/plugin.test.mjs` 里的 fake fetch 契约测试固定信封解析。
+`test/plugin.test.mjs` 里的 fake fetch 契约测试固定信封解析。工具成功的生命周期测试通过
+`mountYimuTools` 的测试专用启动器注入假 MCP host；真实扫码仍需要用户手机确认。
 
 ## 发布
 
-- 版本号同步：`package.json` 与 `package-lock.json`；服务端版本已改为运行时读取 `package.json`。
+- 版本号只维护 `package.json`（pnpm 锁文件的 importer 不记录根包版本）；服务端版本在运行时读取 `package.json`。
 - 打 tag 并推送：`git tag -a vX.Y.Z -m "..." && git push origin vX.Y.Z`。
 - tag 触发 [`.github/workflows/release.yml`](.github/workflows/release.yml)：测试 → 版本校验 →
   npm 发布 → 创建 GitHub Release（优先 `release-notes/<tag>.md`）；重复 release 与已存在的 npm 版本都幂等跳过。
 - npm 发布走 **npm Trusted Publishing（GitHub OIDC）**：npm 包设置的 Trusted Publisher 里登记
   `MeiXu6693` / `dsh-yimu-bill` / workflow `release.yml`，workflow 已声明 `id-token: write`，
   发布时自动生成 provenance；整条流程不依赖任何 secret，也不保留 token 兜底。
-  发布状态以 `npm view dsh-yimu-bill version` 为准。
-- 补发/重跑某个已存在的 tag：在 Actions 里手动运行 release workflow，`tag` 填 `vX.Y.Z`，
-  等价于 `gh workflow run release.yml --ref main -f tag=vX.Y.Z`。
-- CI 的 `npm pack --dry-run` 会校验 `files` 白名单，防止漏发 `lib/` 或客户端文件。
+  发布状态以 `pnpm view dsh-yimu-bill version` 为准。
+- 补发/重跑某个已存在的 tag：在 Actions 里手动运行 release workflow，`tag` 填 `vX.Y.Z`。
+- CI 的 `pnpm pack --dry-run --json` 会校验 `files` 白名单，防止漏发 `lib/`、`locale/` 或客户端文件。
+- 0.3.0 起不再维护标准预设副本，因此不再需要 `preset-sync` 脚本或自动预设 PR。
 
 ## 持续集成
 
@@ -91,62 +115,31 @@ npm test        # 二维码 PNG + 接口契约 + 控制器 + schema 清洗 + 工
 |---|---|---|
 | [`test.yml`](.github/workflows/test.yml) | push / PR | Node 22/24 单测 + 打包白名单 |
 | [`release.yml`](.github/workflows/release.yml) | tag `v*.*.*` / 手动（补发） | 测试 → 版本校验 → npm 发布 → GitHub Release |
-| [`image-compat.yml`](.github/workflows/image-compat.yml) | 每天一次 / 手动 / workflow 或兼容脚本变更 | 跟随 dsh-docker 发版，在发布镜像里做兼容测试；记账模式挂了自动重新生成并开 PR |
+| [`image-compat.yml`](.github/workflows/image-compat.yml) | 每天一次 / 手动 / workflow 或兼容脚本变更 | 跟随 dsh-docker 发版，在发布镜像里验证安装、登录入口、标题资源和主插件补丁 |
 
 ### 跟随 dsh-docker 发版（镜像兼容）
 
-`image-compat.yml` 查询 [`MeiXu6693/dsh-docker`](https://github.com/MeiXu6693/dsh-docker) 的最新 Release
-（tag `dsh-v<镜像 tag>`），拉取对应镜像，用本仓库当前提交 `npm pack` 出的包做端到端验证：
+`image-compat.yml` 查询 [`MeiXu6693/dsh-docker`](https://github.com/MeiXu6693/dsh-docker) 的最新 Release，
+拉取对应镜像，用当前提交 `pnpm pack` 出的包做端到端验证：
 
 1. `dsh plugin --profile web add` 能装进镜像的 profile，并自动登记为 bundle；
 2. 重启容器后插件随 profile 加载，`/api/yimu-bill/status` 正常应答；
 3. `/api/yimu-bill/login/start` 能真实连到一木云端，返回 session 与二维码 PNG；
 4. 镜像内 DSH 版本与 Release 的 tag 一致（`/etc/dsh-version` 的 `DSH_VERSION`）；
-5. 「记账模式」预设能组装：预设引用的每个插件都能在镜像里解析
-   （`preset-sync.mjs --verify`），`POST /api/agentPresets/list` 里 `yimu-bill` 没有
-   `broken`，且 `agentPresets/read` 仍带 `dsh-yimu-bill/tools` 与 `toolPrefix: yimu_`。
+5. 安装落盘的包导出 `./locale/*.json`、中英文标题均为“一木记账”，补丁只有 `yimu-bill` 一行；
+6. 若镜像内含旧的预设或工具子行，检查失败，但 workflow 不再修改补丁或创建 PR。
 
-第 5 条是「记账模式失效」的判据：预设是 standard 的逐行复制，DSH 升级改名插件行
-（例如 `0.2.3-alpha.4` 把 `@deepseek-ai/dsh-tool-office` 换成 `dsh-tool-document`）后，
-复制会指向不存在的包，preset 挂载失败，Web 菜单里直接不再出现该模式。客户端过滤的正是
-roster 里的 `broken` 字段，所以这项检查和界面看到的一致。
-
-**自动修复**：第 5 条失败时，CI 用镜像自带的 `standard.patch.yml` 重新生成预设列表
-（`scripts/preset-sync.mjs --write`），重启容器复验。复验通过就把新的 `cordis.patch.yml`
-推成 `ci/preset-sync-*` 分支并开 PR，不自动改 `main`。修不好时 job 直接失败并打印
-`broken` 原因。
-
-去重：同一个镜像构建（镜像 tag + Release 的 `dsh-build-inputs`/`updated_at` 哈希）成功测过后，
-后续 schedule 命中 actions/cache 标记直接跳过；失败不写标记，第二天自动重试。dsh-docker 用
-同一个 tag 重建镜像时哈希会变，所以会再跑一次。手动入口：Actions → **image-compat** →
-*Run workflow*（可填镜像 tag，或勾选 force 重跑）。它只覆盖宿主半侧；dsh-go 原生面板需要
-App 环境，由 `test/plugin.test.mjs` 里的假 `dshGo` 覆盖。
-
-### 记账模式预设的同步
-
-`cordis.patch.yml` 里 `preset-yimu-bill` 的 `plugins:` 列表不要手改，它是脚本生成的：
-
-```bash
-npm run preset:check   # 与当前安装的 DSH 标准模式对比，漂移时退出 1
-npm run preset:sync    # 按当前 DSH 重新生成（会保留 tool-fs.applyPatch 与 yimu-bill-tools）
-node scripts/preset-sync.mjs --verify --resolve-from "$DSH_PROFILE_DIR" --resolve-from /app  # 逐行解析检查
-```
-
-脚本以 `@deepseek-ai/dsh-web-app/presets/standard.patch.yml` 为唯一真源，按行复制后只在末尾
-追加 `yimu-bill-tools`；本地差异只有 `tool-fs.applyPatch: false` 一处，写在
-`scripts/preset-sync.mjs` 的 `ROW_OVERRIDES` 里。手动升级 DSH 后先跑 `preset:check`，
-再跑 `npm test`（`test/preset-sync.test.mjs` 固定了跟随、幂等与保留覆盖的行为）。
+工具在宿主级的映射、凭据变化与卸载由 `pnpm test` 的模拟宿主覆盖；真实扫码需要用户手机确认。
+同一个镜像构建（镜像 tag + Release 的 `dsh-build-inputs`/`updated_at` 哈希）成功测过后，
+后续 schedule 命中 actions/cache 标记直接跳过；失败不写标记，第二天自动重试。手动入口：
+Actions → **image-compat** → *Run workflow*（可填镜像 tag，或勾选 force 重跑）。
 
 本地复现：
 
 ```bash
-npm pack --pack-destination /tmp
+pnpm pack --pack-destination /tmp
 IMAGE=ghcr.io/meixu6693/dsh:<镜像 tag> PLUGIN_TARBALL=/tmp/dsh-yimu-bill-<版本>.tgz \
-  bash scripts/test-image-compat.sh
-
-# 连自动修复一起跑（本机有 docker 时）：
-IMAGE=... PLUGIN_TARBALL=... SYNC_PRESET=1 SYNC_OUT=/tmp/cordis.patch.yml \
   bash scripts/test-image-compat.sh
 ```
 
-> 该 workflow 变绿表示「当前 HEAD 兼容新镜像」；已发布 npm 版本若仍是旧版，需要按上面的发布流程发一次版。
+> 该 workflow 变绿表示「当前 HEAD 兼容新镜像」；已发布 npm 版本若仍是旧版，需要按发布流程发版。

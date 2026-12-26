@@ -1,8 +1,8 @@
 {
   "name": "dsh-yimu-bill",
-  "version": "0.2.8",
+  "version": "0.3.0",
   "type": "module",
-  "description": "一木记账：扫码登录 +「记账模式」。入口：dsh-go App 设置 → 插件 → 一木记账；网页版 设置 → 一木记账。",
+  "description": "一木记账：扫码登录，并在支持工具的会话中直接提供查询、统计与记账工具。入口：dsh-go App 设置 → 插件 → 一木记账；网页版 设置 → 一木记账。",
   "author": "MeiXu6693",
   "keywords": [
     "dsh",
@@ -23,10 +23,10 @@
   "main": "./plugin.mjs",
   "exports": {
     ".": "./plugin.mjs",
-    "./tools": "./tools.mjs",
     "./cordis.patch.yml": "./cordis.patch.yml",
     "./package.json": "./package.json",
-    "./client": "./client.js"
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json"
   },
   "files": [
     "plugin.mjs",
@@ -35,15 +35,13 @@
     "mcp-host.mjs",
     "client.js",
     "cordis.patch.yml",
+    "locale/*.json",
     "README.md",
     "DEVELOPMENT.md",
-    "LICENSE",
-    "preset.example.yml"
+    "LICENSE"
   ],
   "scripts": {
-    "test": "node --test test/plugin.test.mjs test/preset-sync.test.mjs",
-    "preset:check": "node scripts/preset-sync.mjs --check",
-    "preset:sync": "node scripts/preset-sync.mjs --write"
+    "test": "node --test test/plugin.test.mjs"
   },
   "dsh": {
     "bundle": {
@@ -65,6 +63,7 @@
   "engines": {
     "node": ">=22"
   },
+  "packageManager": "pnpm@11.29.0",
   "publishConfig": {
     "access": "public"
   },

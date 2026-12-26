@@ -29,9 +29,6 @@ window.__ModuleLoader__.load({
 
     /** 宿主路由前缀。 */
     const API = '/api/yimu-bill'
-    /** 记账模式在模式菜单里的显示名。 */
-    const MODE_NAME = '记账模式'
-
     const CSS = `
 .yimu-page{display:flex;flex-direction:column;gap:14px;max-width:680px;padding:2px 2px 28px;color:inherit;font-size:13px;line-height:1.65}
 .yimu-card{border:1px solid rgba(128,128,128,.26);border-radius:12px;padding:16px 18px;background:rgba(128,128,128,.045)}
@@ -316,24 +313,24 @@ window.__ModuleLoader__.load({
         probe.ok === null ? null : h('pre', { className: `yimu-pre ${probe.ok ? '' : 'yimu-error'}` }, probe.text),
       )
 
-      const modeCard = h(
+      const usageCard = h(
         'section',
-        { className: 'yimu-card', key: 'mode' },
+        { className: 'yimu-card', key: 'usage' },
         h('div', { className: 'yimu-title' }, '在哪些任务里能用'),
         h(
           'p',
           { className: 'yimu-sub' },
-          `记账工具只在「${MODE_NAME}」里出现。新建任务时在模式菜单里选择「${MODE_NAME}」，该任务就能查询、统计和记账；其他模式不会加载这些工具。`,
+          '登录后，一木记账的查询、统计与记账工具会直接提供给支持工具的会话，不需要选择专门的记账模式。',
         ),
         h(
           'ul',
           { className: 'yimu-list' },
-          h('li', null, '记账模式 = 标准模式的全部能力 + 一木记账工具，行为与标准模式一致。'),
-          h('li', null, '登录/退出会立即影响新任务的工具；已经进行中的任务可能保持原状。'),
+          h('li', null, '标准等未限制工具的会话可以直接使用；聊天等主动限制工具的模式，以及你设置的权限规则，仍然生效。'),
+          h('li', null, '登录或退出后，工具列表会在后续模型步骤更新，无需重启 DSH。'),
         ),
       )
 
-      return h('div', { className: 'yimu-page' }, [accountCard, modeCard])
+      return h('div', { className: 'yimu-page' }, [accountCard, usageCard])
     }
 
     const plugin = {

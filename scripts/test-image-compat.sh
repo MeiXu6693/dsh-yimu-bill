@@ -4,13 +4,10 @@
 #   1. 打包产物能通过 `dsh plugin add` 装进 profile，并自动登记为 bundle；
 #   2. 重启后插件随 profile 加载，`/api/yimu-bill/status` 可以应答；
 #   3. 「扫码登录」端点能真实连到一木云端并返回二维码 PNG；
-#   4. 「记账模式」预设没有 broken（DSH 升级改名插件行时这里最先失败），
-#      并且预设内容仍包含 dsh-yimu-bill/tools。
+#   4. 安装后的包仍导出“一木记账”标题，且补丁只有主插件行、没有旧模式。
 #
-# SYNC_PRESET=1 时，第 4 步失败会尝试自动修复：用镜像自带的 standard 预设
-# 重新生成插件里的 plugins 列表（scripts/preset-sync.mjs --write），重启后
-# 重新验证；通过则把修好的 cordis.patch.yml 落到 SYNC_OUT 并输出
-# preset_synced=1（供 workflow 开 PR）。修不好就让本脚本失败。
+# 记账工具由主插件在宿主作用域直接注册，不再复制内置 Agent 预设；工具映射
+# 和登录态生命周期由仓库单测覆盖，这里验证真实镜像中的加载与登录入口。
 #
 # 用法（CI 与本地一致）：
 #   IMAGE=ghcr.io/meixu6693/dsh:0.2.3-alpha.4 \
@@ -18,22 +15,18 @@
 #   bash scripts/test-image-compat.sh
 #
 # 可选：PORT（默认 18080）、DSH_TEST_PASSWORD（默认仅用于本容器的临时密码）、
-# EXPECTED_DSH_VERSION（断言镜像内的 DSH 版本）、SYNC_PRESET、SYNC_OUT。
+# EXPECTED_DSH_VERSION（断言镜像内的 DSH 版本）。
 # 脚本会创建并删除一个一次性容器；失败时保留容器日志到 stdout 后退出 1。
 set -Eeuo pipefail
 
 IMAGE="${IMAGE:?set IMAGE to a released dsh user image, e.g. ghcr.io/meixu6693/dsh:0.2.3-alpha.4}"
-PLUGIN_TARBALL="${PLUGIN_TARBALL:?set PLUGIN_TARBALL to the npm pack output of this repository}"
+PLUGIN_TARBALL="${PLUGIN_TARBALL:?set PLUGIN_TARBALL to the pnpm pack output of this repository}"
 PORT="${PORT:-18080}"
 PASSWORD="${DSH_TEST_PASSWORD:-compat-test-password}"
 EXPECTED_DSH_VERSION="${EXPECTED_DSH_VERSION:-}"
-SYNC_PRESET="${SYNC_PRESET:-0}"
-SYNC_OUT="${SYNC_OUT:-}"
 NAME="dsh-yimu-compat-$$"
 WORKDIR="$(mktemp -d)"
 FAILURES=0
-PRESET_FAILURES=0
-PRESET_SYNCED=0
 
 cleanup() {
   docker rm --force "${NAME}" >/dev/null 2>&1 || true
@@ -44,7 +37,6 @@ trap cleanup EXIT
 
 pass() { printf 'ok   %s\n' "$*"; }
 fail() { printf 'FAIL %s\n' "$*"; FAILURES=$((FAILURES + 1)); }
-preset_fail() { printf 'FAIL %s\n' "$*"; PRESET_FAILURES=$((PRESET_FAILURES + 1)); }
 note() { printf '     %s\n' "$*"; }
 
 # GitHub Actions 里把结论写进 run summary；本地运行时 /dev/null。
@@ -216,130 +208,51 @@ check_login_endpoint() {
   fi
 }
 
-# 「记账模式」是否真的能用：读 DSH 的 preset roster，broken 为空才算可用。
-# 这是 Web 菜单里的同一判据（客户端把 broken 的预设直接过滤掉）。
-check_preset_endpoint() {
-  local code broken
-  code="$(api_post 'agentPresets/list' \
-    '{"type":"client-request","rpcId":"compat-presets","method":"agentPresets/list","payload":{"args":{}}}' \
-    "${WORKDIR}/presets.json")"
-  if [[ "${code}" != "200" ]]; then
-    preset_fail "agentPresets/list answered ${code:-nothing}: $(head -c 300 "${WORKDIR}/presets.json" 2>/dev/null || true)"
-    return 1
-  fi
-  broken="$(node -e '
-    const fs = require("node:fs");
-    const response = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
-    const presets = response?.result?.value?.presets;
-    if (!Array.isArray(presets)) { console.log("roster-missing"); process.exit(0) }
-    const preset = presets.find((entry) => entry.id === "yimu-bill");
-    if (preset === undefined) { console.log("preset-missing"); process.exit(0) }
-    if (typeof preset.broken === "string" && preset.broken !== "") { console.log("broken: " + preset.broken); process.exit(0) }
-    console.log(preset.name === "记账模式" ? "ok" : "name: " + String(preset.name));
-  ' "${WORKDIR}/presets.json")"
-  case "${broken}" in
-    ok)
-      pass 'the 记账模式 preset composes on this DSH (no broken reason)'
-      return 0
-      ;;
-    *)
-      preset_fail "the 记账模式 preset cannot compose: ${broken}"
-      return 1
-      ;;
-  esac
-}
-
-check_preset_content() {
-  local code
-  code="$(api_post 'agentPresets/read' \
-    '{"type":"client-request","rpcId":"compat-preset-read","method":"agentPresets/read","payload":{"args":{"agentPreset":"yimu-bill"}}}' \
-    "${WORKDIR}/preset-read.json")"
-  if [[ "${code}" != "200" ]]; then
-    preset_fail "agentPresets/read answered ${code:-nothing}"
-    return 1
-  fi
-  if node -e '
-    const fs = require("node:fs");
-    const response = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
-    const content = response?.result?.value?.content;
-    if (typeof content !== "string") { console.error("no content"); process.exit(1) }
-    if (!content.includes("dsh-yimu-bill/tools")) { console.error("missing dsh-yimu-bill/tools row"); process.exit(1) }
-    if (!content.includes("toolPrefix: yimu_")) { console.error("missing toolPrefix: yimu_"); process.exit(1) }
-  ' "${WORKDIR}/preset-read.json"; then
-    pass 'the preset still carries the yimu-bill-tools row (toolPrefix yimu_)'
-    return 0
-  fi
-  preset_fail 'the composed preset dropped dsh-yimu-bill/tools or its toolPrefix'
-  return 1
-}
-
-# ---- 静态判据：预设引用的每个插件在镜像里都必须能解析 ----------------------
-CONTAINER_DSH_HOME=""
-CONTAINER_INSTALL_ROOT=""
-CONTAINER_PLUGIN_DIR=""
-
-resolve_container_paths() {
-  if [[ -n "${CONTAINER_PLUGIN_DIR}" ]]; then
-    return 0
-  fi
-  CONTAINER_DSH_HOME="$(docker exec "${NAME}" sh -c 'printf %s "${DSH_HOME:-/data/dsh}"')"
-  local install_dir
-  install_dir="$(docker exec "${NAME}" sh -c 'printf %s "${DSH_INSTALL_DIR:-/app}"')"
-  case "${install_dir}" in
-    */node_modules/*) CONTAINER_INSTALL_ROOT="${install_dir%%/node_modules/*}" ;;
-    *) CONTAINER_INSTALL_ROOT="${install_dir}" ;;
-  esac
-  CONTAINER_PLUGIN_DIR="$(docker exec "${NAME}" node --input-type=module -e "
+# 安装后的发布资源与补丁必须仍然只描述一木记账主插件。真实渲染由 Web 验证
+# 和发布元数据单测覆盖；这里从镜像内的安装目录读取实际落盘文件。
+check_installed_plugin() {
+  local plugin_dir dsh_home
+  dsh_home="$(docker exec "${NAME}" sh -c 'printf %s "${DSH_HOME:-/data/dsh}"')"
+  plugin_dir="$(docker exec "${NAME}" node --input-type=module -e "
     import { createRequire } from 'node:module';
     import { dirname } from 'node:path';
-    const require = createRequire('${CONTAINER_DSH_HOME}/profiles/web/package.json');
+    const require = createRequire('${dsh_home}/profiles/web/package.json');
     console.log(dirname(require.resolve('dsh-yimu-bill/package.json')));
   " 2>/dev/null || true)"
-  [[ -n "${CONTAINER_PLUGIN_DIR}" ]]
-}
-
-# 每行插件名都要能在镜像里解析到：DSH 改名插件行时，最先在这里红，
-# 并且能直接点出是哪个包。
-check_preset_rows() {
-  if ! resolve_container_paths; then
-    preset_fail 'cannot locate the installed dsh-yimu-bill package inside the image'
-    return 1
+  if [[ -z "${plugin_dir}" ]]; then
+    fail 'cannot locate the installed dsh-yimu-bill package inside the image'
+    return
   fi
-  docker cp scripts/preset-sync.mjs "${NAME}:/tmp/preset-sync.mjs" >/dev/null
-  if docker exec "${NAME}" node /tmp/preset-sync.mjs --verify \
-      --file "${CONTAINER_PLUGIN_DIR}/cordis.patch.yml" \
-      --resolve-from "${CONTAINER_DSH_HOME}/profiles/web" \
-      --resolve-from "${CONTAINER_INSTALL_ROOT}"; then
-    pass 'every 记账模式 preset row resolves inside the image'
-    return 0
+  if docker exec "${NAME}" node --input-type=module -e '
+    import { readFileSync } from "node:fs";
+    import { join } from "node:path";
+    const root = process.argv[1];
+    const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
+    if (pkg.exports?.["./locale/*.json"] !== "./locale/*.json") throw new Error("missing locale export");
+    if (!pkg.files?.includes("locale/*.json")) throw new Error("missing locale in files");
+    for (const lang of ["zh", "en"]) {
+      const locale = JSON.parse(readFileSync(join(root, "locale", lang + ".json"), "utf8"));
+      if (locale.meta?.title !== "一木记账") throw new Error(lang + " title is not 一木记账");
+    }
+    console.log("installed package exposes the 一木记账 title in zh and en");
+  ' "${plugin_dir}"; then
+    pass 'the installed bundle exposes the 一木记账 title in both locales'
+  else
+    fail 'the installed bundle is missing the 一木记账 title or locale exports'
   fi
-  preset_fail 'the 记账模式 preset references plugins that this DSH does not ship (see the rows above)'
-  return 1
-}
-
-# ---- 自动修复：用镜像自带的 standard 预设重新生成记账模式 ------------------
-sync_preset_in_container() {
-  if ! resolve_container_paths; then
-    preset_fail 'cannot locate the installed dsh-yimu-bill package inside the image'
-    return 1
+  if docker exec "${NAME}" node --input-type=module -e '
+    import { readFileSync } from "node:fs";
+    import { join } from "node:path";
+    const patch = readFileSync(join(process.argv[1], "cordis.patch.yml"), "utf8");
+    const ids = [...patch.matchAll(/^\s*- id:\s*(\S+)\s*$/gm)].map((match) => match[1]);
+    if (ids.length !== 1 || ids[0] !== "yimu-bill") throw new Error("unexpected bundle rows: " + ids.join(","));
+    if (/preset-yimu-bill|dsh-yimu-bill\/tools/.test(patch)) throw new Error("legacy mode or tool row remains");
+    console.log("bundle carries only the yimu-bill host row");
+  ' "${plugin_dir}"; then
+    pass 'the installed bundle has no legacy accounting-mode or tool row'
+  else
+    fail 'the installed bundle still declares a legacy mode or an extra tool row'
   fi
-  note "installed plugin: ${CONTAINER_PLUGIN_DIR}"
-  docker cp scripts/preset-sync.mjs "${NAME}:/tmp/preset-sync.mjs" >/dev/null
-  if ! docker exec "${NAME}" node /tmp/preset-sync.mjs --write \
-      --file "${CONTAINER_PLUGIN_DIR}/cordis.patch.yml" --base "${CONTAINER_INSTALL_ROOT}"; then
-    preset_fail 'preset-sync could not regenerate the preset inside the image'
-    return 1
-  fi
-  return 0
-}
-
-# 只有复验通过后才把修好的文件取出来，避免把没验证过的内容写回仓库。
-export_synced_preset() {
-  if [[ -z "${SYNC_OUT}" ]]; then
-    return 0
-  fi
-  docker cp "${NAME}:${CONTAINER_PLUGIN_DIR}/cordis.patch.yml" "${SYNC_OUT}" >/dev/null
-  note "synced preset saved to ${SYNC_OUT}"
 }
 
 if ! bootstrap_session; then
@@ -348,61 +261,7 @@ if ! bootstrap_session; then
 fi
 check_status_endpoint
 check_login_endpoint
-PRESET_OK=1
-check_preset_rows || PRESET_OK=0
-check_preset_endpoint || PRESET_OK=0
-if [[ "${PRESET_OK}" == 1 ]]; then
-  check_preset_content || PRESET_OK=0
-fi
-
-if [[ "${PRESET_OK}" != 1 && "${SYNC_PRESET}" == 1 ]]; then
-  printf '\n记账模式挂了，尝试用镜像自带的 standard 预设自动修复\n'
-  summary ""
-  summary "### 自动修复"
-  summary ""
-  if sync_preset_in_container; then
-    docker restart "${NAME}" >/dev/null
-    if wait_health && bootstrap_session; then
-      # 修复后重新跑一遍全部检查；以重启后的结果作为最终结论。
-      FAILURES=0
-      PRESET_FAILURES=0
-      check_status_endpoint
-      check_login_endpoint
-      PRESET_OK=1
-      check_preset_rows || PRESET_OK=0
-      check_preset_endpoint || PRESET_OK=0
-      if [[ "${PRESET_OK}" == 1 ]]; then
-        check_preset_content || PRESET_OK=0
-      fi
-    else
-      preset_fail 'the image did not come back after the preset repair'
-    fi
-    if [[ "${PRESET_OK}" == 1 ]]; then
-      PRESET_SYNCED=1
-      pass 'the regenerated preset composes after a restart (auto-fix verified)'
-      export_synced_preset
-      summary '- 结果：自动修复后通过，workflow 会把新的 cordis.patch.yml 开成 ci/preset-sync-* PR'
-    else
-      summary '- 结果：自动修复没有成功，需要人工跟进'
-    fi
-  fi
-fi
-
-if [[ "${PRESET_SYNCED}" == 1 ]]; then
-  if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
-    printf 'preset_synced=1\n' >> "${GITHUB_OUTPUT}"
-  fi
-  # 已经验证通过的自动修复不再算失败。
-  PRESET_FAILURES=0
-fi
-
-if [[ "${PRESET_FAILURES}" -ne 0 ]]; then
-  FAILURES=$((FAILURES + PRESET_FAILURES))
-  summary ""
-  summary "### 记账模式"
-  summary ""
-  summary "预设无法组装：见上面的 \`broken\` 原因（DSH 升级改名插件行时会出现）。"
-fi
+check_installed_plugin
 
 if [[ "${FAILURES}" -ne 0 ]]; then
   printf '\n%s check(s) failed; container log follows\n' "${FAILURES}"
@@ -413,8 +272,4 @@ fi
 printf '\nimage %s (dsh %s, revision %s) is compatible with the packed plugin\n' \
   "${IMAGE}" "${IMAGE_DSH_VERSION:-unknown}" "${IMAGE_REVISION:-unknown}"
 summary ""
-if [[ "${PRESET_SYNCED}" == 1 ]]; then
-  summary "结论：记账模式在 \`${IMAGE}\` 上可用（预设已自动重新生成）。"
-else
-  summary "结论：记账模式在 \`${IMAGE}\` 上可用。"
-fi
+summary "结论：一木记账主插件在 \`${IMAGE}\` 上可加载，登录接口、标题与发布文件检查通过。"

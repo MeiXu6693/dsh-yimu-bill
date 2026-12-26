@@ -27,4 +27,5 @@ jobs:
         with:
           package: dsh-yimu-bill
           tag: ${{ inputs.tag || github.ref_name }}
-          install-command: npm ci
+          # 共享发布 Action 不一定预装 pnpm；用随 Node 提供的 npx 启动固定版本。
+          install-command: npx --yes pnpm@11.29.0 install --frozen-lockfile

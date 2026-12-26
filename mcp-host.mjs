@@ -216,25 +216,7 @@ export async function startMcpHost({ serverPath = DEFAULT_SERVER_PATH, serverCwd
 export function registerMcpTools(ctx, host, options = {}) {
   const prefix = options.prefix ?? 'yimu_'
   const disposers = []
-  for (const tool of host.tools) {
-    const name = prefixedToolName(prefix, String(tool.name))
-    const description = typeof tool.description === 'string' && tool.description !== '' ? tool.description : name
-    const parameters = sanitizeToolSchema(tool.inputSchema)
-    const dispose = ctx.tools.register({
-      name,
-      description,
-      parameters,
-      output: {
-        schema: { type: 'object', additionalProperties: true, properties: {} },
-        render: (_args, value) => [{ type: 'text', text: String(value?.text ?? '') }],
-      },
-      async execute(args) {
-        return { text: await host.callText(String(tool.name), args ?? {}) }
-      },
-    })
-    disposers.push(dispose)
-  }
-  return () => {
+  const disposeAll = () => {
     for (const dispose of disposers.splice(0)) {
       try {
         dispose()
@@ -243,6 +225,31 @@ export function registerMcpTools(ctx, host, options = {}) {
       }
     }
   }
+  try {
+    for (const tool of host.tools) {
+      const name = prefixedToolName(prefix, String(tool.name))
+      const description = typeof tool.description === 'string' && tool.description !== '' ? tool.description : name
+      const parameters = sanitizeToolSchema(tool.inputSchema)
+      const dispose = ctx.tools.register({
+        name,
+        description,
+        parameters,
+        output: {
+          schema: { type: 'object', additionalProperties: true, properties: {} },
+          render: (_args, value) => [{ type: 'text', text: String(value?.text ?? '') }],
+        },
+        async execute(args) {
+          return { text: await host.callText(String(tool.name), args ?? {}) }
+        },
+      })
+      disposers.push(dispose)
+    }
+  } catch (error) {
+    // 一个工具重名或被拒绝时撤下本轮已经注册成功的前置工具。
+    disposeAll()
+    throw error
+  }
+  return disposeAll
 }
 
 /**
